@@ -32,12 +32,17 @@ const STORAGE_KEYS = {
  * la persistencia en localStorage y el flujo de calificación y exportación.
  */
 export default function App() {
-  const isStudentOnlyLink =
-    typeof window !== "undefined" &&
-    new URLSearchParams(window.location.search).get("vista") === "alumno";
+  const urlParams =
+    typeof window !== "undefined"
+      ? new URLSearchParams(window.location.search)
+      : null;
+
+  const isStudentOnlyLink = urlParams?.get("vista") === "alumno";
+  const requestedExamId = urlParams?.get("examen")?.trim() || "";
 
   // Modo de operación: 'student' (Vista Alumno) o 'edit' (Edición Docente)
   const [mode, setMode] = useState("student");
+  const [copiedExamId, setCopiedExamId] = useState("");
 
   // Configuración institucional editable en Edición Docente (incluye color e imagen de fondo)
   const [institutionConfig, setInstitutionConfig] = useState(() => {
@@ -122,11 +127,18 @@ export default function App() {
     localStorage.setItem(STORAGE_KEYS.RESULTS, JSON.stringify(results));
   }, [results]);
 
-  const activeActivity =
-    activities.find((act) => act.active) || activities[0] || null;
   const isEditMode = !isStudentOnlyLink && mode === "edit";
 
-  // Reinicia estados del intento al cambiar el examen activo
+  // Si viene `?examen=ID` en la URL, prioriza ese examen; si no, toma el examen marcado como activo
+  const activeActivity =
+    (!isEditMode && requestedExamId
+      ? activities.find((act) => String(act.id) === requestedExamId)
+      : null) ||
+    activities.find((act) => act.active) ||
+    activities[0] ||
+    null;
+
+  // Reinicia estados del intento al cambiar el examen mostrado
   useEffect(() => {
     setWordSearchDone(false);
     setHangmanDone(false);
@@ -134,6 +146,33 @@ export default function App() {
     setIsSubmitted(false);
     setLastEvaluation(null);
   }, [activeActivity?.id]);
+
+  /**
+   * Construye la URL exclusiva de alumno para un examen específico.
+   */
+  const buildExamStudentUrl = (examId) => {
+    if (typeof window === "undefined") {
+      return `?vista=alumno&examen=${encodeURIComponent(examId)}`;
+    }
+    const baseUrl = `${window.location.origin}${window.location.pathname}`;
+    return `${baseUrl}?vista=alumno&examen=${encodeURIComponent(examId)}`;
+  };
+
+  /**
+   * Copia el enlace exclusivo de un examen al portapapeles.
+   */
+  const handleCopyExamLink = async (examId) => {
+    const url = buildExamStudentUrl(examId);
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedExamId(examId);
+      setTimeout(() => {
+        setCopiedExamId((prev) => (prev === examId ? "" : prev));
+      }, 2000);
+    } catch {
+      window.prompt("Copia este enlace del examen para los alumnos:", url);
+    }
+  };
 
   /**
    * Crea un examen nuevo conservando todos los exámenes existentes
@@ -356,44 +395,58 @@ export default function App() {
           </div>
 
           <div className="activity-list">
-            {activities.map((act) => (
-              <div
-                key={act.id}
-                className={`activity-item ${act.active ? "activity-item-active" : ""
-                  }`}
-              >
-                <div className="activity-item-info">
-                  <strong>{act.title}</strong>
-                  {act.active && (
-                    <span className="active-pill">Activo para Alumnos</span>
-                  )}
+            {activities.map((act) => {
+              const examLink = buildExamStudentUrl(act.id);
+              return (
+                <div
+                  key={act.id}
+                  className={`activity-item ${act.active ? "activity-item-active" : ""
+                    }`}
+                >
+                  <div className="activity-item-info">
+                    <strong>{act.title}</strong>
+                    {act.active && (
+                      <span className="active-pill">Activo por defecto</span>
+                    )}
+                    <div className="exam-link-row">
+                      <span className="field-label">Link alumno:</span>
+                      <code className="exam-link-code">{examLink}</code>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => handleCopyExamLink(act.id)}
+                      >
+                        {copiedExamId === act.id ? "¡Copiado!" : "Copiar link"}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="activity-item-actions">
+                    {!act.active && (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => handleSelectExam(act.id)}
+                      >
+                        Activar / Editar
+                      </button>
+                    )}
+                    {activities.length > 1 && (
+                      <button
+                        type="button"
+                        className="btn-danger"
+                        onClick={() =>
+                          setActivities((prev) =>
+                            deleteActivityById(prev, act.id)
+                          )
+                        }
+                      >
+                        Eliminar
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <div className="activity-item-actions">
-                  {!act.active && (
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      onClick={() => handleSelectExam(act.id)}
-                    >
-                      Activar / Editar
-                    </button>
-                  )}
-                  {activities.length > 1 && (
-                    <button
-                      type="button"
-                      className="btn-danger"
-                      onClick={() =>
-                        setActivities((prev) =>
-                          deleteActivityById(prev, act.id)
-                        )
-                      }
-                    >
-                      Eliminar
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           {activeActivity && (
@@ -415,7 +468,7 @@ export default function App() {
 
               <div className="optional-sections-box">
                 <span className="field-label">
-                  Secciones opcionales para este examen:
+                  Secciones opcionales para esta actividad:
                 </span>
                 <div className="optional-sections-checks">
                   <label className="optional-check-label">
@@ -528,7 +581,7 @@ export default function App() {
         </section>
       )}
 
-      {/* Cuerpo principal del examen activo */}
+      {/* Cuerpo principal del examen mostrado */}
       {activeActivity && (
         <main className="main-content">
           {/* Campos independientes del alumno */}
