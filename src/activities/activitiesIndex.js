@@ -1,26 +1,68 @@
+
 import { actividad01Demo } from "./actividad_01_demo";
 import { activity02Lectura } from "./activity_02_lectura";
 
 /**
- * Normaliza una actividad para asegurar que cuente con las banderas de secciones
- * opcionales (`storyEnabled`, `wordSearchEnabled`, `hangmanEnabled`) incluso si proviene
- * de versiones anteriores guardadas en localStorage.
+ * Normaliza una actividad para que SIEMPRE tenga la forma que espera la interfaz,
+ * incluso si viene de versiones anteriores, de localStorage o de Supabase con campos
+ * faltantes (null, texto en vez de arreglo, etc.). Así se evitan pantallas en blanco.
  *
  * @param {Object} activity - Actividad a normalizar.
  * @returns {Object} Actividad normalizada.
  */
 export function normalizeActivity(activity) {
-    return {
-        ...activity,
-        storyEnabled:
-            activity?.storyEnabled !== undefined ? activity.storyEnabled : true,
-        wordSearchEnabled:
-            activity?.wordSearchEnabled !== undefined
-                ? activity.wordSearchEnabled
-                : true,
-        hangmanEnabled:
-            activity?.hangmanEnabled !== undefined ? activity.hangmanEnabled : true,
+    const a = activity || {};
+
+    const story = {
+        title: "",
+        text: "",
+        mediaType: "none",
+        mediaUrl: "",
+        ...(a.story && typeof a.story === "object" ? a.story : {}),
     };
+
+    const hangman = {
+        word: "",
+        hint: "",
+        ...(a.hangman && typeof a.hangman === "object" ? a.hangman : {}),
+    };
+
+    const questions = (Array.isArray(a.questions) ? a.questions : []).map(
+        (q, idx) => ({
+            mediaType: "none",
+            mediaUrl: "",
+            correctIndex: 0,
+            ...q,
+            id: q?.id ?? `q-${a.id ?? "x"}-${idx + 1}`,
+            text: q?.text ?? "",
+            options: Array.isArray(q?.options) ? q.options : ["", "", "", ""],
+        })
+    );
+
+    return {
+        ...a,
+        story,
+        hangman,
+        questions,
+        wordSearchWords: Array.isArray(a.wordSearchWords) ? a.wordSearchWords : [],
+        storyEnabled: a.storyEnabled !== undefined ? a.storyEnabled : true,
+        wordSearchEnabled:
+            a.wordSearchEnabled !== undefined ? a.wordSearchEnabled : true,
+        hangmanEnabled: a.hangmanEnabled !== undefined ? a.hangmanEnabled : true,
+    };
+}
+
+/**
+ * Garantiza que exactamente UNA actividad esté activa (la primera marcada como activa,
+ * o la primera de la lista si ninguna lo está).
+ * @param {Array} activities - Lista de actividades.
+ * @returns {Array} Lista con una sola actividad activa.
+ */
+export function ensureSingleActive(activities) {
+    if (!Array.isArray(activities) || activities.length === 0) return [];
+    const firstActiveIdx = activities.findIndex((act) => act.active);
+    const activeIdx = firstActiveIdx === -1 ? 0 : firstActiveIdx;
+    return activities.map((act, idx) => ({ ...act, active: idx === activeIdx }));
 }
 
 /**
@@ -78,7 +120,7 @@ export function createBlankActivity() {
 export function setActiveActivityById(activities, targetId) {
     return activities.map((act) => ({
         ...normalizeActivity(act),
-        active: act.id === targetId,
+        active: String(act.id) === String(targetId),
     }));
 }
 
@@ -90,7 +132,7 @@ export function setActiveActivityById(activities, targetId) {
  */
 export function updateActivityInList(activities, updatedActivity) {
     return activities.map((act) =>
-        act.id === updatedActivity.id
+        String(act.id) === String(updatedActivity.id)
             ? normalizeActivity(updatedActivity)
             : normalizeActivity(act)
     );
@@ -104,11 +146,8 @@ export function updateActivityInList(activities, updatedActivity) {
  */
 export function deleteActivityById(activities, targetId) {
     const filtered = activities
-        .filter((act) => act.id !== targetId)
+        .filter((act) => String(act.id) !== String(targetId))
         .map(normalizeActivity);
 
-    if (filtered.length > 0 && !filtered.some((act) => act.active)) {
-        filtered[0] = { ...filtered[0], active: true };
-    }
-    return filtered;
+    return ensureSingleActive(filtered);
 }
