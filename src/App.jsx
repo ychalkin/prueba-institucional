@@ -1,3 +1,6 @@
+App
+ · JSX
+
 
 import React, { useState, useEffect, useRef } from "react";
 import "./App.css";
@@ -11,6 +14,7 @@ import {
   updateActivityInList,
   deleteActivityById,
   normalizeActivity,
+  ensureSingleActive,
 } from "./activities/activitiesIndex";
 
 import InstitutionHeader from "./components/InstitutionHeader";
@@ -27,6 +31,10 @@ const STORAGE_KEYS = {
   ACTIVITIES: "pi_activities_list_v1",
   RESULTS: "pi_student_results_v1",
 };
+
+// Dominio público de producción: los enlaces de alumno siempre salen con este dominio,
+// sin importar desde dónde abra el docente el panel (localhost, despliegues internos, etc.)
+const PUBLIC_BASE_URL = "https://prueba-institucional.vercel.app/";
 
 /**
  * Convierte un registro de `student_results` en Supabase al formato usado en la app.
@@ -112,9 +120,7 @@ export default function App() {
     const list = Array.isArray(parsed)
       ? parsed.map(normalizeActivity)
       : getInitialActivities();
-    return list.some((act) => act.active)
-      ? list
-      : list.map((act, idx) => ({ ...act, active: idx === 0 }));
+    return ensureSingleActive(list);
   });
 
   // Resultados guardados de los alumnos (el alumno no carga resultados de otros)
@@ -194,11 +200,8 @@ export default function App() {
 
           if (!cancelled && Array.isArray(examRows) && examRows.length > 0) {
             const cloudList = examRows.map(rowToActivity);
-            const list = cloudList.some((a) => a.active)
-              ? cloudList
-              : cloudList.map((a, i) => ({ ...a, active: i === 0 }));
             skipNextExamsSync.current = true;
-            setActivities(list);
+            setActivities(ensureSingleActive(cloudList));
           }
 
           const { data: resultRows } = await supabase
@@ -353,13 +356,8 @@ export default function App() {
   /**
    * Construye la URL exclusiva de alumno para un examen específico.
    */
-  const buildExamStudentUrl = (examId) => {
-    if (typeof window === "undefined") {
-      return `?vista=alumno&examen=${encodeURIComponent(examId)}`;
-    }
-    const baseUrl = `${window.location.origin}${window.location.pathname}`;
-    return `${baseUrl}?vista=alumno&examen=${encodeURIComponent(examId)}`;
-  };
+  const buildExamStudentUrl = (examId) =>
+    `${PUBLIC_BASE_URL}?vista=alumno&examen=${encodeURIComponent(examId)}`;
 
   /**
    * Copia el enlace exclusivo de un examen al portapapeles.
