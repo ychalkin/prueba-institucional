@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import "./App.css";
+import { supabase } from "./supabaseClient";
 
 import { defaultInstitutionConfig } from "./config/institutionConfig";
 import {
@@ -27,9 +28,28 @@ const STORAGE_KEYS = {
 };
 
 /**
+ * Convierte un registro de `student_results` en Supabase al formato usado en la app.
+ */
+function mapDbResultToApp(row) {
+  return {
+    id: row.id,
+    studentName: row.student_name || "",
+    grade: row.grade || "",
+    group: row.student_group || "",
+    section: row.section || "",
+    email: row.email || "",
+    activityTitle: row.activity_title || "",
+    correct: Number(row.correct ?? 0),
+    incorrect: Number(row.incorrect ?? 0),
+    score: Number(row.score ?? 0),
+    submittedAt: row.submitted_at || "",
+  };
+}
+
+/**
  * Componente raíz de la aplicación `prueba-institucional`.
  * Administra la alternancia estricta entre Vista Alumno y Edición Docente,
- * la persistencia en localStorage y el flujo de calificación y exportación.
+ * la sincronización con Supabase (con respaldo en localStorage) y la calificación.
  */
 export default function App() {
   const urlParams =
@@ -43,6 +63,11 @@ export default function App() {
   // Modo de operación: 'student' (Vista Alumno) o 'edit' (Edición Docente)
   const [mode, setMode] = useState("student");
   const [copiedExamId, setCopiedExamId] = useState("");
+  const [isCloudSyncing, setIsCloudSyncing] = useState(false);
+
+  // Evita reenviar a Supabase lo que acaba de llegar desde la nube
+  const skipNextConfigSync = useRef(false);
+  const skipNextExamsSync = useRef(false);
 
   // Configuración institucional editable en Edición Docente (incluye color e imagen de fondo)
   const [institutionConfig, setInstitutionConfig] = useState(() => {
@@ -92,12 +117,130 @@ export default function App() {
   const [wordSearchDone, setWordSearchDone] = useState(false);
   const [hangmanDone, setHangmanDone] = useState(false);
 
-  // Guarda cambios de configuración institucional en localStorage
+  // Carga inicial desde Supabase (configuración, exámenes y resultados)
+  useEffect(() => {
+    if (!supabase) return;
+
+    let cancelled = false;
+
+    const loadFromCloud = async () => {
+      setIsCloudSyncing(true);
+      try {
+        // 1. Configuración institucional
+        const { data: configRow } = await supabase
+          .from("institution_config")
+          .select("data")
+          .eq("id", "default")
+          .maybeSingle();
+
+        if (!cancelled && configRow?.data) {
+          skipNextConfigSync.current = true;
+          setInstitutionConfig((prev) => ({
+            ...defaultInstitutionConfig,
+            ...prev,
+            ...configRow.data,
+            bgColor: configRow.data?.bgColor || prev?.bgColor || "#0b1120",
+            bgImage: configRow.data?.bgImage ?? prev?.bgImage ?? "",
+          }));
+        }
+
+        // 2. Exámenes guardados en la nube
+        const { data: examRows } = await supabase
+          .from("exams")
+          .select("id, title, active, data")
+          .order("updated_at", { ascending: true });
+
+        if (!cancelled && Array.isArray(examRows) && examRows.length > 0) {
+          const cloudList = examRows.map((row) =>
+            normalizeActivity({
+              ...(row.data || {}),
+              id: row.id,
+              title: row.title ?? row.data?.title ?? "Examen",
+              active: Boolean(row.active),
+            })
+          );
+
+          const normalizedCloudList = cloudList.some((act) => act.active)
+            ? cloudList
+            : cloudList.map((act, idx) => ({ ...act, active: idx === 0 }));
+
+          skipNextExamsSync.current = true;
+          setActivities(normalizedCloudList);
+        } else if (!cancelled && requestedExamId) {
+          // Consulta puntual si se abrió un enlace con ?examen=ID
+          const { data: singleExam } = await supabase
+            .from("exams")
+            .select("id, title, active, data")
+            .eq("id", requestedExamId)
+            .maybeSingle();
+
+          if (!cancelled && singleExam) {
+            const singleNorm = normalizeActivity({
+              ...(singleExam.data || {}),
+              id: singleExam.id,
+              title: singleExam.title ?? singleExam.data?.title ?? "Examen",
+              active: Boolean(singleExam.active),
+            });
+            skipNextExamsSync.current = true;
+            setActivities((prev) => {
+              const exists = prev.some((item) => String(item.id) === String(singleNorm.id));
+              return exists
+                ? prev.map((item) => (String(item.id) === String(singleNorm.id) ? singleNorm : item))
+                : [...prev, singleNorm];
+            });
+          }
+        }
+
+        // 3. Resultados de los alumnos
+        const { data: resultRows } = await supabase
+          .from("student_results")
+          .select("*")
+          .order("created_at", { ascending: false });
+
+        if (!cancelled && Array.isArray(resultRows)) {
+          setResults(resultRows.map(mapDbResultToApp));
+        }
+      } catch (err) {
+        console.error("Error al sincronizar con Supabase:", err);
+      } finally {
+        if (!cancelled) {
+          setIsCloudSyncing(false);
+        }
+      }
+    };
+
+    loadFromCloud();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [requestedExamId]);
+
+  // Guarda cambios de configuración institucional en localStorage y Supabase
   useEffect(() => {
     localStorage.setItem(
       STORAGE_KEYS.INSTITUTION,
       JSON.stringify(institutionConfig)
     );
+
+    if (!supabase) return;
+    if (skipNextConfigSync.current) {
+      skipNextConfigSync.current = false;
+      return;
+    }
+
+    supabase
+      .from("institution_config")
+      .upsert({
+        id: "default",
+        data: institutionConfig,
+        updated_at: new Date().toISOString(),
+      })
+      .then(({ error }) => {
+        if (error) {
+          console.error("Error guardando configuración en Supabase:", error);
+        }
+      });
   }, [institutionConfig]);
 
   // Aplica color e imagen de fondo estilo Google Forms al documento
@@ -117,9 +260,54 @@ export default function App() {
     }
   }, [institutionConfig?.bgColor, institutionConfig?.bgImage]);
 
-  // Guarda cambios del banco de exámenes en localStorage sin perder los anteriores
+  // Guarda cambios del banco de exámenes en localStorage y sincroniza con Supabase
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.ACTIVITIES, JSON.stringify(activities));
+
+    if (!supabase) return;
+    if (skipNextExamsSync.current) {
+      skipNextExamsSync.current = false;
+      return;
+    }
+
+    const syncExams = async () => {
+      try {
+        const payload = activities.map((act) => ({
+          id: act.id,
+          title: act.title,
+          active: Boolean(act.active),
+          data: act,
+          updated_at: new Date().toISOString(),
+        }));
+
+        if (payload.length > 0) {
+          const { error: upsertError } = await supabase
+            .from("exams")
+            .upsert(payload, { onConflict: "id" });
+
+          if (upsertError) {
+            console.error("Error guardando exámenes en Supabase:", upsertError);
+          }
+        }
+
+        // Elimina de Supabase los exámenes que el docente haya borrado de la lista
+        const { data: existingRows } = await supabase.from("exams").select("id");
+        if (Array.isArray(existingRows)) {
+          const currentIds = new Set(activities.map((a) => String(a.id)));
+          const idsToDelete = existingRows
+            .map((r) => String(r.id))
+            .filter((id) => !currentIds.has(id));
+
+          if (idsToDelete.length > 0) {
+            await supabase.from("exams").delete().in("id", idsToDelete);
+          }
+        }
+      } catch (err) {
+        console.error("Error sincronizando exámenes:", err);
+      }
+    };
+
+    syncExams();
   }, [activities]);
 
   // Guarda la tabla de resultados en localStorage
@@ -301,9 +489,10 @@ export default function App() {
     (activeActivity?.hangmanEnabled === false || hangmanDone);
 
   /**
-   * Valida los datos del alumno, calcula buenas, malas y calificación, y guarda el registro.
+   * Valida los datos del alumno, calcula buenas, malas y calificación,
+   * y guarda el registro localmente y en Supabase.
    */
-  const handleSubmitExam = (e) => {
+  const handleSubmitExam = async (e) => {
     e.preventDefault();
     if (!activeActivity) return;
 
@@ -321,9 +510,11 @@ export default function App() {
     }
 
     const gradeSummary = calculateGrade(activeActivity.questions, userAnswers);
+    const submittedAt = new Date().toLocaleString();
+    const recordId = `res-${Date.now()}`;
 
     const newRecord = {
-      id: `res-${Date.now()}`,
+      id: recordId,
       studentName: studentData.name.trim(),
       grade: studentData.grade.trim(),
       group: studentData.group.trim(),
@@ -333,12 +524,51 @@ export default function App() {
       correct: gradeSummary.correct,
       incorrect: gradeSummary.incorrect,
       score: gradeSummary.score,
-      submittedAt: new Date().toLocaleString(),
+      submittedAt,
     };
 
     setResults((prev) => [newRecord, ...prev]);
     setLastEvaluation(gradeSummary);
     setIsSubmitted(true);
+
+    if (supabase) {
+      const { error } = await supabase.from("student_results").insert([
+        {
+          id: recordId,
+          student_name: newRecord.studentName,
+          grade: newRecord.grade,
+          student_group: newRecord.group,
+          section: newRecord.section,
+          email: newRecord.email,
+          activity_title: newRecord.activityTitle,
+          correct: newRecord.correct,
+          incorrect: newRecord.incorrect,
+          score: newRecord.score,
+          submitted_at: submittedAt,
+        },
+      ]);
+
+      if (error) {
+        console.error("Error guardando resultado en Supabase:", error);
+      }
+    }
+  };
+
+  /**
+   * Limpia los resultados tanto en el estado/localStorage como en Supabase.
+   */
+  const handleClearResults = async () => {
+    setResults([]);
+    if (supabase) {
+      const { error } = await supabase
+        .from("student_results")
+        .delete()
+        .not("id", "is", null);
+
+      if (error) {
+        console.error("Error eliminando resultados en Supabase:", error);
+      }
+    }
   };
 
   return (
@@ -351,6 +581,7 @@ export default function App() {
             <strong>
               {isEditMode ? "Edición Docente" : "Vista Alumno"}
             </strong>
+            {supabase && isCloudSyncing ? " · Sincronizando..." : ""}
           </span>
           <div className="mode-buttons">
             <button
@@ -791,7 +1022,7 @@ export default function App() {
         <ResultsTable
           results={results}
           institutionName={institutionConfig.name}
-          onClearResults={() => setResults([])}
+          onClearResults={handleClearResults}
         />
       )}
     </div>
